@@ -1,0 +1,1794 @@
+---
+title: "DSC 465 - Project: Impact of Chicago’s Lead Service Lines on Childhood Health Outcomes"
+author: "Group 5: Adam Molnar, Connor Stefanovich, Sean Alphonse, Mai Phan, Andrew Araujo"
+date: "2026-10-27"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+---
+
+```{r setup, include=FALSE}
+# Figure sizes are in inches. Main figures are 7 wide so they fit the text
+# column of the report. Figure D is wider because its two panels sit side by side.
+knitr::opts_chunk$set(echo = TRUE, dev.args = list(bg = "white"))
+```
+
+# **Introduction**
+
+**Summary.** Chicago still has lead or suspected water service lines in most neighborhoods, but that inventory does not line up closely with where young children test high for lead. Across the 77 community areas, the share of lead or suspected pipes has only a moderate correlation with the childhood lead rate (Pearson *r* = 0.32). Pre-1980 housing, our lead paint proxy, follows almost the same pattern as the pipes (*r* = 0.94), so paint and water cannot be separated at this grain. First-trimester prenatal care has a much stronger correlation with childhood lead (*r* = -0.65). Some high-pipe neighborhoods have no elevated tests in the Atlas data, which may point to gaps in screening or other sources of lead, not to safe pipes. The full discussion is in the written report.
+
+**Key terms.** *Elevated BLL* means a child ages 1-5 with a blood lead level (BLL) of 3.5 $\mu$g/dL or higher, the CDC reference value. A figure's "childhood lead rate" always means this percentage. *Lead or suspected* pipes are service lines classified as lead or suspected lead. *GRR* means galvanized requiring replacement. *COI* is the Atlas child opportunity score for health and environment.
+
+The notebook has three parts: data loading, exploratory visualizations, and the seven explanatory figures (A to G) with a few related charts. Knit it from the `code` folder. It reads the cleaned files in `../data/clean_data/` through `load_cleaned_data.R`. If those files are missing, run `source("clean_project_data.R")` once.
+
+**Data sources**
+
+- Lead pipe locations and classifications: https://github.com/InsideClimateNews/2025-08-chicago-lead-service-lines
+- Health outcomes: https://chicagohealthatlas.org/download
+    - `LDPPT_2025`: percent of children ages 1-5 with blood lead of 3.5 $\mu$g/dL or higher
+    - `LDPCT_2025`: count of children with blood lead of 3.5 $\mu$g/dL or higher
+    - `CHAFRCN_2023-2024`: blood lead rate among tested children, excluding shelter residents
+    - `LDPPH_2016`: historical percent of children with blood lead of 10 $\mu$g/dL or higher (1996-2016)
+    - `VRTRIP_2020-2024`: first-trimester prenatal care
+    - `CHAPEHJ_2023`: child opportunity, health and environment
+    - `UNS_2020-2024`: uninsured percent
+    - WIC offices (2023) and Federally Qualified Health Centers (FQHCs): point layers
+- Neighborhood shapes: https://data.cityofchicago.org/Facilities-Geographic-Boundaries/Boundaries-Community-Areas-Map/cauq-8yn6
+- Lead paint proxy (`E_HOUAGE`, percent of occupied housing built before 1980): https://www.atsdr.cdc.gov/place-health/php/eji/index.html
+
+# **Data loading and preparation**
+
+```{r libraries, message = FALSE, warning = FALSE}
+library(ggplot2)
+library(scales)
+library(sf)
+library(grid)
+library(ggrepel)
+library(patchwork)   # combines the panels of Figure D
+
+# Shared y-axis label. Elevated BLL is defined in the Introduction, so axis
+# labels stay short.
+ylab_bll = "Children with elevated BLL (%)"
+
+# Longer definition, used in the subtitles of the exploratory charts.
+bllDef = "BLL >= 3.5 ug/dL (children ages 1-5)"
+```
+
+
+```{r load-data, warning = FALSE}
+source("load_cleaned_data.R")
+
+communities = load_community_areas()
+pipeByArea = load_pipe_summaries()
+atlas = load_health_atlas()
+areaData = join_health_atlas(pipeByArea, atlas)
+communities = join_pipe_summaries(communities, pipeByArea)
+communities = join_health_to_communities(communities, atlas)
+cityBox = st_bbox(communities)
+# Modest pad around maps (about half the prior pad) so edges are not flush
+# with the PNG border. A bit more on top so titles clear Rogers Park labels.
+spanX = as.numeric(cityBox["xmax"] - cityBox["xmin"])
+spanY = as.numeric(cityBox["ymax"] - cityBox["ymin"])
+cityBox["xmin"] = cityBox["xmin"] - 0.012 * spanX
+cityBox["xmax"] = cityBox["xmax"] + 0.012 * spanX
+cityBox["ymin"] = cityBox["ymin"] - 0.018 * spanY
+cityBox["ymax"] = cityBox["ymax"] + 0.040 * spanY
+
+# Short column names, since the Atlas names contain hyphens and are awkward in aes()
+areaData$bll = areaData$LDPPT_2025
+areaData$bll_old = areaData$LDPPH_2016
+areaData$opportunity = areaData$CHAPEHJ_2023
+areaData$prenatal = areaData[["VRTRIP_2020-2024"]]
+areaData$uninsured = areaData[["UNS_2020-2024"]]
+areaData$pop = areaData[["POP_2020-2024"]]
+areaData$bll_test = areaData[["CHAFRCN_2023-2024"]]
+areaData$n_elev = areaData$LDPCT_2025
+areaData$has_wic = areaData$n_wic > 0
+areaData$crowded = areaData[["HTJ_2020-2024"]]
+areaData$bll5 = areaData$LDPP_2025
+areaData$houage = areaData$pct_pre1980
+areaData$clinic_n = areaData$n_wic + areaData$n_fqhc_pts
+areaData$clinic_per_10k = 10000 * areaData$clinic_n / areaData$pop
+
+communities$bll = communities$LDPPT_2025
+communities$houage = communities$pct_pre1980
+
+clinicPts = load_atlas_clinic_points()
+wicPts = clinicPts[clinicPts$kind == "WIC office", ]
+fqhcPts = clinicPts[clinicPts$kind == "FQHC", ]
+
+# Quartile groups used by the quartile charts (Q1 is the lowest)
+areaData$pre_q = cut(areaData$prenatal,
+                     quantile(areaData$prenatal, probs = seq(0, 1, 0.25)),
+                     include.lowest = TRUE,
+                     labels = c("Q1", "Q2", "Q3", "Q4"))
+areaData$lu_q = cut(areaData$pct_LU,
+                    quantile(areaData$pct_LU, probs = seq(0, 1, 0.25)),
+                    include.lowest = TRUE,
+                    labels = c("Q1", "Q2", "Q3", "Q4"))
+
+# Straight-line fit of childhood lead on prenatal care. The residual (actual minus
+# predicted) is used in Figure D and in the reference statistics.
+fitPrenatal = lm(bll ~ prenatal, data = areaData)
+areaData$resid_prenatal = resid(fitPrenatal)
+```
+
+`areaData` has one row for each of the 77 community areas and is the data for every chart below. Key columns: `pct_LU` (percent of service lines that are lead or suspected), `bll` (Atlas percent of children ages 1-5 with elevated blood lead), `n_elev` (the count of those children), `bll_test` (the same rate among children who were tested, excluding shelter residents), and `houage` (percent of housing built before 1980, averaged over each area's service lines).
+
+## **Plot helpers**
+
+```{r helpers}
+sharedMapTheme = theme_void() +
+  theme(plot.title = element_text(size = 12, face = "bold", hjust = 0.5,
+                                  margin = margin(b = 4)),
+        plot.subtitle = element_text(size = 8.5, face = "bold", hjust = 0.5,
+                                     margin = margin(b = 8)),
+        legend.position = "bottom",
+        legend.title = element_text(size = 8),
+        legend.text = element_text(size = 7.5),
+        # Outer pad so map edges are not flush with the PNG border
+        plot.margin = margin(7, 8, 7, 8))
+
+# Number formatter with at most one decimal, so 5.04 becomes "5" and 0.46 becomes "0.5"
+fmt_num = function(x) sub("\\.0$", "", sprintf("%.1f", x))
+
+# Diverging scale for "actual minus predicted" (residual) maps and charts.
+# three = TRUE shows only the two ends and zero (for short legend bars).
+resid_fill = function(rmax, name = "Actual minus predicted\n(percentage points)",
+                      three = FALSE) {
+  brks = if (isTRUE(three)) c(-rmax, 0, rmax)
+         else c(-rmax, -rmax / 2, 0, rmax / 2, rmax)
+  scale_fill_gradient2(low = "royalblue", mid = "white", high = "darkorange",
+                       midpoint = 0, limits = c(-rmax, rmax), breaks = brks,
+                       labels = function(x) ifelse(x == 0, "0", sprintf("%+.1f", x)),
+                       name = name)
+}
+
+# Colorbar breaks that always include the minimum and maximum of the scale.
+# Interior breaks within 12% of an end are dropped so labels do not collide.
+ends_breaks = function(n = 4) {
+  function(lim) {
+    b = pretty(lim, n = n)
+    span = diff(lim)
+    b = b[b - lim[1] > 0.12 * span & lim[2] - b > 0.12 * span]
+    sort(unique(c(lim[1], b, lim[2])))
+  }
+}
+
+# Continuous fill scale whose legend shows the minimum and maximum
+cont_fill = function(palette, name, direction = 1, suffix = "") {
+  scale_fill_distiller(palette = palette, direction = direction, name = name,
+                       breaks = ends_breaks(),
+                       labels = function(x) paste0(fmt_num(x), suffix))
+}
+
+
+# Child opportunity colors: ColorBrewer RdYlGn, with the stops spread so the
+# yellow band is wider and the darkest red is kept for the lowest-opportunity areas.
+coiRamp = c("#a50026", "#d73027", "#f46d43", "#fdae61", "#fee08b",
+            "#a6d96a", "#66bd63", "#1a9850", "#006837")
+coiValues = c(0, 0.05, 0.12, 0.22, 0.40, 0.55, 0.72, 0.88, 1)
+coi_fill = function(name = "Child opportunity") {
+  scale_fill_gradientn(colours = coiRamp, values = coiValues, name = name,
+                       breaks = ends_breaks(),
+                       labels = function(x) fmt_num(x))
+}
+coi_color = function(name = "Child opportunity", pad_max = FALSE) {
+  # pad_max adds non-breaking spaces after the largest label so it stays inside
+  # a horizontal legend box
+  scale_color_gradientn(colours = coiRamp, values = coiValues, name = name,
+                        breaks = ends_breaks(),
+                        labels = function(x) {
+                          lab = fmt_num(x)
+                          if (pad_max) lab[which.max(x)] = paste0(lab[which.max(x)], "\u00a0\u00a0\u00a0")
+                          lab
+                        })
+}
+
+# Lead-or-suspected bins shared by every choropleth, so the maps are comparable.
+# The legend also shows the lowest and highest values in the data.
+luFillScale = function(legendName = "Lead or suspected") {
+  scale_fill_fermenter(palette = "YlOrBr", direction = 1,
+                       breaks = c(40, 55, 70, 85),
+                       labels = function(x) paste0(round(x), "%"),
+                       limits = c(0, 100),
+                       name = legendName,
+                       guide = guide_coloursteps(show.limits = TRUE))
+}
+
+# ggrepel keeps labels in the panel and draws a thin leader line to each point.
+label_communities = function(data, mapping, size = 3) {
+  geom_text_repel(
+    data = data,
+    mapping = mapping,
+    inherit.aes = FALSE,
+    color = "grey15",
+    size = size,
+    min.segment.length = 0,
+    segment.color = "black",
+    segment.size = 0.3,
+    box.padding = 0.5,
+    point.padding = 0.45,
+    force = 2,
+    max.overlaps = Inf,
+    seed = 1
+  )
+}
+
+# Label positions inside each area. Multi-word names stack one word per line.
+make_map_lab_pts = function(dat_sf, hex = FALSE) {
+  lab = gsub(" ", "\n", as.character(dat_sf$community))
+  if (isTRUE(hex)) {
+    st_sf(lab = lab,
+          geometry = st_point_on_surface(st_geometry(st_zm(dat_sf))))
+  } else {
+    g3435 = st_transform(st_zm(dat_sf), 3435)
+    st_sf(
+      lab = lab,
+      geometry = st_transform(st_point_on_surface(st_geometry(g3435)),
+                              st_crs(dat_sf))
+    )
+  }
+}
+
+# Header for the Bertin matrices, drawn inside the panel: column labels, plus a
+# bracket and name over each group of related columns.
+# groups = list("Group name" = c(first_col, last_col), ...)
+bertin_header = function(labels, nRow, groups) {
+  yLab = nRow + 0.75
+  yBr = nRow + 2.9
+  layers = list(
+    annotate("text", x = seq_along(labels), y = yLab, label = labels,
+             vjust = 0, size = 2.6, fontface = "bold", lineheight = 0.9)
+  )
+  for (g in names(groups)) {
+    rng = groups[[g]]
+    layers = c(layers, list(
+      annotate("segment", x = rng[1] - 0.42, xend = rng[2] + 0.42,
+               y = yBr, yend = yBr, linewidth = 0.4, color = "grey35"),
+      annotate("text", x = mean(rng), y = yBr + 0.3, label = g, vjust = 0,
+               size = 3, fontface = "bold", color = "grey25")))
+  }
+  layers
+}
+
+label_map_communities = function(dat_sf, size = 1.7, color = "grey15",
+                                 hex = FALSE) {
+  geom_sf_text(
+    data = make_map_lab_pts(dat_sf, hex = hex),
+    aes(label = lab),
+    size = size,
+    color = color,
+    fontface = "bold",
+    lineheight = 0.85,
+    inherit.aes = FALSE,
+    # Labels are already points, so skip the default st_point_on_surface step.
+    fun.geometry = function(g) g
+  )
+}
+```
+
+## **Hex tile map**
+
+Equal-area hex tiles from cleaning (`prepare_hex_tiles.R`); maps reproject them to EPSG:3435.
+
+```{r hex-tiles}
+communitiesHex = st_transform(load_community_hex_tiles(), 3435)
+hexBox = st_bbox(communitiesHex)
+hexBox["ymax"] = hexBox["ymax"] + 0.035 * (hexBox["ymax"] - hexBox["ymin"])
+
+# Copy the analysis columns from areaData onto the polygons and hex tiles
+joinCols = c("pct_LU", "pct_L", "pct_U", "pct_GRR", "pct_NL", "pct_LGRRU",
+             "bll", "bll_old", "bll5", "bll_test", "n_elev", "houage",
+             "prenatal", "opportunity", "uninsured", "crowded", "pop",
+             "n_wic", "n_fqhc_pts", "clinic_n", "clinic_per_10k",
+             "resid_prenatal")
+for (col in joinCols) {
+  communities[[col]] = areaData[[col]][match(communities$area_num,
+                                             areaData$area_num)]
+  communitiesHex[[col]] = areaData[[col]][
+    match(communitiesHex$area_num, areaData$area_num)]
+}
+```
+
+# **Exploratory visualizations**
+
+## **The service line inventory**
+
+```{r load-pipe-points}
+# Service line points, sorted so lead is drawn last and stays visible
+pipePts = load_service_lines()
+pipePts = pipePts[order(pipePts$Status, decreasing = TRUE), ]
+table(pipePts$Status)
+```
+
+The city classifies each service line from its gooseneck, public-side, and customer-side materials:
+
+- **Lead (L):** at least one component is lead
+- **Galvanized requiring replacement (GRR):** at least one component is GRR, and none is lead
+- **Suspected lead (U):** at least one component is suspected lead, and none is lead or GRR
+- **Not lead (NL):** no component is lead, GRR, or suspected lead
+
+```{r status-counts, fig.width = 8, fig.height = 2.9, dpi = 600}
+statusCounts = as.data.frame(table(pipePts$Status))
+names(statusCounts) = c("Status", "Count")
+statusCounts$Percent = statusCounts$Count / sum(statusCounts$Count)
+
+ggplot(statusCounts, aes(x = Count, y = Status, fill = Status)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = paste0(comma(Count), "  (",
+                               percent(Percent, accuracy = 0.1), ")")),
+            hjust = -0.08, size = 3.3) +
+  scale_fill_manual(values = statusColors) +
+  scale_x_continuous(labels = comma, expand = expansion(mult = c(0, 0.28))) +
+  labs(title = "Count of service lines by city classification",
+       x = "Service lines", y = NULL) +
+  theme_bw() +
+  theme(legend.position = "none",
+        panel.grid.major.y = element_blank(),
+        plot.title = element_text(size = 13, face = "bold"))
+```
+
+About 84% of lines are lead, GRR, or suspected lead; suspected lead is the largest class (~51%).
+
+```{r glyph-map, fig.width = 7, fig.height = 8, dpi = 600}
+# Same cityBox pad as Figure G; legend vertical in upper-right lake area.
+ggplot() +
+  geom_sf(data = communities, fill = "grey95", color = NA) +
+  geom_point(data = pipePts, aes(x = long, y = lat, color = Status),
+             shape = 16, size = 0.1, alpha = 0.5) +
+  geom_sf(data = communities, fill = NA, color = "grey40", linewidth = 0.15) +
+  label_map_communities(communities, size = 2) +
+  scale_color_manual(values = statusColors, name = NULL) +
+  coord_sf(xlim = c(cityBox["xmin"], cityBox["xmax"]),
+           ylim = c(cityBox["ymin"], cityBox["ymax"]),
+           expand = FALSE) +
+  labs(title = "Service line locations by classification") +
+  sharedMapTheme +
+  theme(plot.title = element_text(size = 12, face = "bold", hjust = 0.5,
+                                  margin = margin(b = 2)),
+        legend.position = "inside",
+        legend.position.inside = c(0.02, 0.02),
+        legend.justification = c(0, 0),
+        legend.direction = "vertical",
+        legend.text = element_text(size = 8),
+        legend.background = element_rect(fill = alpha("white", 0.9),
+                                         color = "grey80"),
+        legend.margin = margin(4, 4, 4, 4),
+        legend.spacing.y = unit(2, "pt")) +
+  guides(color = guide_legend(override.aes = list(size = 3, alpha = 1),
+                              ncol = 1, byrow = TRUE))
+```
+
+Point map of every service line; overlapping classes hide neighborhood counts (see the choropleth next).
+
+```{r modal-check}
+cat("Service lines outside City community polygons:",
+    attr(pipeByArea, "n_unmatched"), "\n")
+cat("Service lines assigned to a community area:", sum(pipeByArea$n), "\n")
+cat("Health Atlas community areas:", nrow(atlas), "\n")
+table(communities$ModalStatus, useNA = "ifany")
+```
+
+Suspected lead is the modal class in 63 of 77 areas. The choropleth below shows lead-or-suspected share.
+
+```{r lu-choropleth, fig.width = 7, fig.height = 8, dpi = 600}
+# Match Figure G framing; less top pad so the map sits closer under the title.
+# Legend sits in the lake (upper-right of the map panel), not in the margin.
+cityBoxLU = cityBox
+rawYmax = as.numeric(st_bbox(communities)["ymax"])
+cityBoxLU["ymax"] = rawYmax + 0.012 * spanY
+
+ggplot(communities) +
+  geom_sf(aes(fill = pct_LU), color = "white", linewidth = 0.25) +
+  label_map_communities(communities, size = 1.7) +
+  luFillScale("Lead or suspected\nservice lines (%)") +
+  coord_sf(xlim = c(cityBoxLU["xmin"], cityBoxLU["xmax"]),
+           ylim = c(cityBoxLU["ymin"], cityBoxLU["ymax"]),
+           expand = FALSE) +
+  labs(title = "Lead or suspected service lines by community area") +
+  sharedMapTheme +
+  theme(plot.title = element_text(size = 12, face = "bold", hjust = 0.5,
+                                  margin = margin(b = 2)),
+        plot.margin = margin(4, 6, 4, 6),
+        legend.position = "inside",
+        legend.position.inside = c(0.97, 0.88),
+        legend.justification = c(1, 1),
+        legend.direction = "vertical",
+        legend.key.width = unit(0.45, "cm"),
+        legend.key.height = unit(0.85, "cm"),
+        legend.title = element_text(size = 8),
+        legend.text = element_text(size = 7.5),
+        legend.background = element_rect(fill = alpha("white", 0.9),
+                                         color = "grey80"),
+        legend.margin = margin(4, 4, 4, 4)) +
+  guides(fill = guide_coloursteps(show.limits = TRUE,
+                                  barwidth = unit(0.45, "cm"),
+                                  barheight = unit(4.2, "cm")))
+```
+
+Most areas sit in the darkest bins; lowest shares are downtown and the north lakefront.
+
+## **Interactive EDA explorer**
+
+Interactive EDA (choropleth / hex / pipes + optional scatter). Chunk is `eval = FALSE`; run it in RStudio to launch.
+
+```{r eda-setup}
+# Variables offered in the explorer. Names are the labels shown in the app, values are columns of areaData.
+edaChoices = c(
+  "Lead or suspected pipes (%)" = "pct_LU",
+  "Confirmed lead pipes (%)" = "pct_L",
+  "Suspected lead pipes (%)" = "pct_U",
+  "Galvanized requiring replacement (%)" = "pct_GRR",
+  "Not-lead pipes (%)" = "pct_NL",
+  "Childhood BLL >= 3.5 ug/dL (%)" = "bll",
+  "Elevated BLL count (children)" = "n_elev",
+  "Among-tested BLL (%)" = "bll_test",
+  "Historical BLL >= 10 ug/dL (%)" = "bll_old",
+  "Childhood BLL >= 5 ug/dL (%)" = "bll5",
+  "Pre-1980 housing (%)" = "houage",
+  "First-trimester prenatal care (%)" = "prenatal",
+  "Child opportunity (health & env.)" = "opportunity",
+  "Uninsured (%)" = "uninsured",
+  "Crowded housing (%)" = "crowded",
+  "Population" = "pop",
+  "WIC office count" = "n_wic",
+  "FQHC site count" = "n_fqhc_pts",
+  "WIC + FQHC count" = "clinic_n",
+  "WIC + FQHC per 10,000 residents" = "clinic_per_10k"
+)
+edaLabel = function(key) {
+  names(edaChoices)[match(key, unname(edaChoices))]
+}
+
+# Fill scale for each variable in the explorer. It reuses the palettes from the
+# figures, and the pipe class shares use the status colors from the pipe maps.
+eda_fill_scale = function(fillvar) {
+  leg = edaLabel(fillvar)
+  classHigh = c(
+    pct_L   = "#D55E00",
+    pct_GRR = "#CC79A7",
+    pct_U   = "#E69F00",
+    pct_NL  = "#009E73"
+  )
+  if (fillvar %in% names(classHigh)) {
+    return(scale_fill_gradient(low = "white", high = unname(classHigh[fillvar]),
+                               limits = c(0, 100),
+                               breaks = c(0, 25, 50, 75, 100),
+                               labels = function(x) paste0(x, "%"),
+                               name = leg))
+  }
+  if (fillvar == "pct_LU") {
+    return(luFillScale(leg))
+  }
+  if (fillvar %in% c("bll", "bll_test", "bll5")) {
+    return(scale_fill_fermenter(palette = "YlGnBu", direction = 1,
+                                breaks = c(1, 2, 4, 6),
+                                labels = function(x) paste0(round(x, 1), "%"),
+                                name = leg,
+                                guide = guide_coloursteps(show.limits = TRUE)))
+  }
+  if (fillvar == "bll_old") {
+    return(cont_fill("YlGnBu", leg))
+  }
+  if (fillvar == "n_elev") {
+    return(cont_fill("OrRd", leg))
+  }
+  if (fillvar == "houage") {
+    return(scale_fill_fermenter(palette = "BuPu", direction = 1,
+                                breaks = c(50, 70, 80, 90),
+                                labels = function(x) paste0(round(x), "%"),
+                                name = leg,
+                                guide = guide_coloursteps(show.limits = TRUE)))
+  }
+  if (fillvar == "prenatal") {
+    return(cont_fill("YlGn", leg))
+  }
+  if (fillvar == "opportunity") {
+    return(coi_fill(leg))
+  }
+  if (fillvar %in% c("uninsured", "crowded")) {
+    return(cont_fill("YlOrBr", leg))
+  }
+  if (fillvar %in% c("n_wic", "n_fqhc_pts", "clinic_n", "clinic_per_10k", "pop")) {
+    return(cont_fill("BuPu", leg))
+  }
+  cont_fill("YlOrRd", leg)
+}
+
+make_eda_map = function(fillvar, maptype = "choropleth", highlight = "None") {
+  # Any geom_sf() layer added after coord_sf() replaces the coordinate system and
+  # resets the limits, so highlight layers go before the final coord_sf().
+  # Hex maps stay in EPSG:3435 with the hexBox limits.
+
+  # Pipe location map: every service line point, colored by class.
+  if (maptype == "pipes") {
+    p = ggplot() +
+      geom_sf(data = communities, fill = "grey95", color = NA) +
+      geom_point(data = pipePts, aes(x = long, y = lat, color = Status),
+                 shape = 16, size = 0.25, alpha = 0.25) +
+      geom_sf(data = communities, fill = NA, color = "grey40",
+              linewidth = 0.15)
+    if (highlight != "None") {
+      hit = communities[communities$community == highlight, ]
+      if (nrow(hit) > 0) {
+        p = p +
+          geom_sf(data = hit, fill = NA, color = "black", linewidth = 0.95,
+                  inherit.aes = FALSE)
+      }
+    }
+    p = p +
+      scale_color_manual(values = statusColors, name = NULL) +
+      coord_sf(xlim = c(cityBox["xmin"], cityBox["xmax"]),
+               ylim = c(cityBox["ymin"], cityBox["ymax"]),
+               expand = FALSE) +
+      labs(title = NULL, subtitle = NULL) +
+      sharedMapTheme +
+      theme(legend.position = "bottom") +
+      guides(color = guide_legend(override.aes = list(size = 3, alpha = 1)))
+    return(p)
+  }
+
+  # Use local copies so the shared sf objects are not changed inside Shiny.
+  if (maptype == "hex") {
+    dat_sf = communitiesHex
+    bb = hexBox
+  } else {
+    dat_sf = communities
+    bb = cityBox
+  }
+
+  dat_sf$fillval = as.numeric(
+    areaData[[fillvar]][match(dat_sf$area_num, areaData$area_num)]
+  )
+
+  p = ggplot(dat_sf) +
+    geom_sf(aes(fill = fillval), color = "white", linewidth = 0.22) +
+    label_map_communities(dat_sf, size = 2.35, hex = (maptype == "hex")) +
+    eda_fill_scale(fillvar)
+
+  if (highlight != "None") {
+    hit = dat_sf[dat_sf$community == highlight, ]
+    if (nrow(hit) > 0) {
+      p = p +
+        geom_sf(data = hit, fill = NA, color = "black", linewidth = 0.95,
+                inherit.aes = FALSE)
+    }
+  }
+
+  p = p +
+    coord_sf(xlim = c(bb["xmin"], bb["xmax"]),
+             ylim = c(bb["ymin"], bb["ymax"]),
+             expand = FALSE) +
+    labs(title = NULL, subtitle = NULL) +
+    sharedMapTheme
+
+  # Choropleth: vertical legend in the upper-right lake area (in-plot).
+  if (maptype == "choropleth") {
+    p = p +
+      theme(legend.position = "inside",
+            legend.position.inside = c(0.97, 0.88),
+            legend.justification = c(1, 1),
+            legend.direction = "vertical",
+            legend.key.width = unit(0.45, "cm"),
+            legend.key.height = unit(0.85, "cm"),
+            legend.background = element_rect(fill = alpha("white", 0.9),
+                                             color = "grey80"),
+            legend.margin = margin(4, 4, 4, 4))
+  }
+  p
+}
+```
+
+```{r eda-shiny, eval = FALSE}
+# Shiny app: distribution and map of the primary variable, an optional
+# scatterplot with a second variable, summary statistics, and a community
+# highlight. Run this chunk in RStudio.
+library(shiny)
+
+shinyApp(
+  ui = fluidPage(
+    titlePanel(tags$b("Community Area EDA Explorer")),
+    fluidRow(
+      column(
+        width = 3,
+        wellPanel(
+          selectInput("var_x", "Primary Variable",
+                      choices = edaChoices, selected = "pct_LU"),
+          radioButtons("plot_type", "Univariate display",
+                       choices = c("Histogram" = "hist",
+                                   "Boxplot" = "box"),
+                       selected = "hist"),
+          radioButtons("map_type", "Map type",
+                       choices = c("Choropleth" = "choropleth",
+                                   "Hex map" = "hex",
+                                   "Pipe locations" = "pipes"),
+                       selected = "choropleth"),
+          checkboxInput("add_y", "Compare to a second variable", value = FALSE),
+          conditionalPanel(
+            condition = "input.add_y == true",
+            selectInput("var_y", "Secondary Variable",
+                        choices = edaChoices, selected = "bll")
+          ),
+          selectInput("highlight", "Highlight community",
+                      choices = c("None", sort(as.character(areaData$community))),
+                      selected = "None"),
+          uiOutput("same_var_warn"),
+          helpText("Choropleth and hex maps fill by the Primary Variable. Pipe locations shows every service line colored by classification (Lead / GRR / Suspected / Not lead)."),
+          helpText("Summary stats are for the Primary Variable. With a Secondary Variable, the scatter also reports Pearson r.")
+        ),
+        h4("Summary statistics"),
+        tableOutput("stats")
+      ),
+      column(
+        width = 6,
+        plotOutput("main_plot", height = "340px"),
+        plotOutput("map_plot", height = "820px")
+      ),
+      column(
+        width = 3,
+        plotOutput("scatter_plot", height = "340px"),
+        uiOutput("detail_title"),
+        tableOutput("detail")
+      )
+    )
+  ),
+  server = function(input, output) {
+    x_vec = reactive({
+      areaData[[input$var_x]]
+    })
+    y_vec = reactive({
+      areaData[[input$var_y]]
+    })
+
+    output$same_var_warn = renderUI({
+      if (isTRUE(input$add_y) && identical(input$var_x, input$var_y)) {
+        tags$p(
+          style = "color: #c62828; font-weight: bold; margin-top: 8px;",
+          "Warning: Primary and Secondary variables are the same."
+        )
+      } else {
+        NULL
+      }
+    })
+
+    output$main_plot = renderPlot({
+      dat = data.frame(value = x_vec(), community = areaData$community,
+                       stringsAsFactors = FALSE)
+      xlab = edaLabel(input$var_x)
+      if (input$plot_type == "hist") {
+        p = ggplot(dat, aes(x = value)) +
+          geom_histogram(bins = 15, fill = "grey75", color = "grey30",
+                         linewidth = 0.3) +
+          labs(title = paste0("Distribution: ", xlab),
+               x = xlab, y = "Community areas") +
+          theme_bw()
+        if (input$highlight != "None") {
+          hit = dat[dat$community == input$highlight, ]
+          hit$lab_y = max(3, 0.35 * sum(is.finite(dat$value)))
+          p = p +
+            geom_vline(xintercept = hit$value, color = "darkorange",
+                       linewidth = 0.9) +
+            label_communities(
+              hit,
+              aes(x = value, y = lab_y, label = community)
+            )
+        }
+      } else {
+        p = ggplot(dat, aes(x = 1, y = value)) +
+          geom_boxplot(width = 0.35, fill = "grey88", color = "grey30",
+                       outlier.shape = NA) +
+          geom_point(alpha = 0.45, size = 1.8, color = "grey25") +
+          labs(title = paste0("Distribution: ", xlab),
+               x = NULL, y = xlab) +
+          theme_bw() +
+          theme(axis.text.x = element_blank(),
+                axis.ticks.x = element_blank(),
+                panel.grid.major.x = element_blank())
+        if (input$highlight != "None") {
+          hit = dat[dat$community == input$highlight, ]
+          p = p +
+            geom_point(data = hit, size = 3.8, shape = 1, color = "darkorange",
+                       stroke = 1.1) +
+            label_communities(
+              hit,
+              aes(x = 1, y = value, label = community)
+            )
+        }
+      }
+      p + theme(plot.title = element_text(face = "bold", size = 13))
+    })
+
+    output$map_plot = renderPlot({
+      # ggplot_build() forces scale/sf errors here so Shiny shows a real message
+      # instead of the opaque "Error: [object Object]".
+      tryCatch({
+        p = make_eda_map(
+          fillvar = input$var_x,
+          maptype = input$map_type,
+          highlight = input$highlight
+        )
+        ggplot_build(p)
+        p
+      }, error = function(e) {
+        ggplot() +
+          annotate("text", x = 0.5, y = 0.5,
+                   label = paste0("Map error:\n", conditionMessage(e)),
+                   size = 4.2, color = "red") +
+          theme_void()
+      })
+    })
+
+    output$scatter_plot = renderPlot({
+      if (!isTRUE(input$add_y)) {
+        ggplot() +
+          annotate("text", x = 0.5, y = 0.5,
+                   label = "Turn on \"Compare to a second variable\"\nto see a scatter and Pearson r.",
+                   size = 4.2, color = "grey40") +
+          theme_void()
+      } else {
+        dat = data.frame(
+          x = x_vec(), y = y_vec(), community = areaData$community,
+          stringsAsFactors = FALSE
+        )
+        r = suppressWarnings(cor(dat$x, dat$y, use = "pairwise.complete.obs"))
+        p = ggplot(dat, aes(x = x, y = y)) +
+          geom_point(size = 2.4, alpha = 0.85, color = "grey25") +
+          labs(title = paste0("Scatter (r = ", sprintf("%.2f", r), ")"),
+               x = edaLabel(input$var_x),
+               y = edaLabel(input$var_y)) +
+          theme_bw() +
+          theme(plot.title = element_text(face = "bold", size = 13))
+        if (input$highlight != "None") {
+          hit = dat[dat$community == input$highlight, ]
+          p = p +
+            geom_point(data = hit, size = 4.2, shape = 1, color = "darkorange",
+                       stroke = 1.1) +
+            label_communities(hit, aes(x = x, y = y, label = community))
+        }
+        p
+      }
+    })
+
+    output$stats = renderTable({
+      x = x_vec()
+      x = x[is.finite(x)]
+      qs = as.numeric(quantile(x, probs = c(0.25, 0.5, 0.75)))
+      data.frame(
+        Statistic = c("n", "Mean", "SD", "Min", "Q1", "Median", "Q3", "Max",
+                      "IQR"),
+        Value = c(
+          length(x),
+          round(mean(x), 2),
+          round(sd(x), 2),
+          round(min(x), 2),
+          round(qs[1], 2),
+          round(qs[2], 2),
+          round(qs[3], 2),
+          round(max(x), 2),
+          round(qs[3] - qs[1], 2)
+        ),
+        stringsAsFactors = FALSE
+      )
+    }, striped = TRUE, bordered = TRUE, spacing = "s")
+
+    output$detail_title = renderUI({
+      if (input$highlight == "None") {
+        h4("Averages across City")
+      } else {
+        h4(paste0("Averages for ", input$highlight))
+      }
+    })
+
+    output$detail = renderTable({
+      keys = unname(edaChoices)
+      city_avg = as.numeric(colMeans(areaData[, keys, drop = FALSE], na.rm = TRUE))
+      if (input$highlight == "None") {
+        vals = round(city_avg, 2)
+        diff_lab = rep("-", length(keys))
+      } else {
+        row = areaData[areaData$community == input$highlight, keys, drop = FALSE]
+        vals_raw = as.numeric(row[1, ])
+        vals = round(vals_raw, 2)
+        # Percent higher/lower than the citywide mean of each measure.
+        pct = ifelse(is.finite(city_avg) & city_avg != 0,
+                     100 * (vals_raw - city_avg) / city_avg,
+                     NA_real_)
+        diff_lab = ifelse(
+          is.finite(pct),
+          sprintf("%+.1f%%", pct),
+          "-"
+        )
+      }
+      data.frame(
+        Measure = names(edaChoices),
+        Value = vals,
+        `Diff vs city avg` = diff_lab,
+        check.names = FALSE,
+        stringsAsFactors = FALSE
+      )
+    }, striped = TRUE, bordered = TRUE, spacing = "s")
+  }
+)
+```
+
+
+## **Static EDA checks**
+
+```{r eda-hi-lo-bars, fig.width = 10.5, fig.height = 4.2, dpi = 600}
+# Ten highest and ten lowest community areas by childhood lead rate
+hi = areaData[order(-areaData$bll), ][1:10, ]
+lo = areaData[order(areaData$bll), ][1:10, ]
+hi$grp = "Ten highest childhood lead rates"
+lo$grp = "Ten lowest childhood lead rates"
+cmp = rbind(hi, lo)
+cmp$grp = factor(cmp$grp, levels = c("Ten highest childhood lead rates",
+                                     "Ten lowest childhood lead rates"))
+ord = cmp$community[order(cmp$grp, cmp$bll)]
+cmp$community = factor(cmp$community, levels = unique(ord))
+
+ggplot(cmp, aes(x = pct_LU, y = community, fill = grp)) +
+  geom_col(width = 0.72) +
+  facet_wrap(~ grp, scales = "free_y", ncol = 2) +
+  scale_x_continuous(limits = c(0, 100),
+                     breaks = c(0, 25, 50, 75, 100),
+                     labels = function(x) paste0(x, "%"),
+                     expand = expansion(mult = c(0, 0.04))) +
+  scale_fill_manual(values = c("Ten highest childhood lead rates" = "darkorange",
+                               "Ten lowest childhood lead rates"  = "royalblue")) +
+  labs(title = "Lead-or-suspected pipe share in the highest- and lowest-lead areas",
+       x = "Percent of service lines that are lead or suspected",
+       y = NULL, fill = NULL) +
+  theme_bw() +
+  theme(legend.position = "none",
+        panel.grid.major.y = element_blank(),
+        plot.title = element_text(size = 12, face = "bold"),
+        plot.margin = margin(6, 8, 10, 8),
+        strip.text = element_text(size = 10, face = "bold"))
+```
+
+High- and low-lead areas can share similar pipe shares (e.g. Mount Greenwood, Edison Park).
+
+```{r eda-correlation, fig.width = 9, fig.height = 8, dpi = 600}
+# Pairwise correlation matrix (bottom triangle). Includes the current childhood
+# lead rate (BLL >= 3.5) and the historical rate (BLL >= 10, 1996-2016).
+edaVars = areaData[, c("pct_LU", "houage", "bll", "bll_old", "prenatal",
+                       "opportunity", "uninsured", "n_wic", "n_fqhc_pts")]
+names(edaVars) = c("Lead or suspected pipes (%)", "Pre-1980 housing (%)",
+                   "BLL >= 3.5 (%)", "Hist. BLL >= 10 (%)",
+                   "Prenatal care (%)", "Child opportunity",
+                   "Uninsured (%)", "WIC offices", "FQHC sites")
+corMat = cor(edaVars, use = "pairwise.complete.obs")
+corMat[upper.tri(corMat)] = NA
+corLong = as.data.frame(as.table(corMat), stringsAsFactors = FALSE)
+names(corLong) = c("var_y", "var_x", "r")
+corLong = corLong[!is.na(corLong$r), ]
+corLevels = names(edaVars)
+corLong$var_x = factor(corLong$var_x, levels = corLevels)
+corLong$var_y = factor(corLong$var_y, levels = corLevels)
+corLong$is_diag = as.character(corLong$var_x) == as.character(corLong$var_y)
+corLong$lab = ifelse(corLong$is_diag, "1", sprintf("%.2f", corLong$r))
+corOff = corLong[!corLong$is_diag, ]
+corDiag = corLong[corLong$is_diag, ]
+
+ggplot() +
+  geom_tile(data = corOff, aes(x = var_x, y = var_y, fill = r),
+            color = "white", linewidth = 0.4) +
+  geom_tile(data = corDiag, aes(x = var_x, y = var_y),
+            fill = "grey70", color = "white", linewidth = 0.4) +
+  geom_text(data = corOff, aes(x = var_x, y = var_y, label = lab,
+                               color = abs(r) > 0.55), size = 2.8) +
+  geom_text(data = corDiag, aes(x = var_x, y = var_y, label = lab),
+            size = 2.8, color = "grey15") +
+  scale_x_discrete(limits = corLevels) +
+  scale_y_discrete(limits = rev(corLevels)) +
+  scale_fill_gradient2(low = "royalblue", mid = "white", high = "firebrick",
+                       midpoint = 0, limits = c(-1, 1),
+                       breaks = c(-1, -0.5, 0, 0.5, 1),
+                       name = "Pearson r",
+                       na.value = "grey90") +
+  scale_color_manual(values = c("FALSE" = "grey15", "TRUE" = "white"),
+                     guide = "none") +
+  labs(title = "Pairwise correlations among exposure, outcome, and access measures",
+       x = NULL, y = NULL) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 15, hjust = 1, vjust = 1, size = 8),
+        axis.text.y = element_text(size = 8),
+        panel.grid = element_blank(),
+        plot.title = element_text(size = 12, face = "bold"))
+```
+
+Strongest links with childhood lead: prenatal care and opportunity; pipes and pre-1980 housing track each other more than lead.
+
+# **Explanatory visualizations**
+
+## **A. Elevated lead counts and clinic access**
+
+Top 12 areas by elevated-child count; fill = WIC + FQHC sites per 10,000 residents.
+
+```{r elevated-counts, fig.width = 7.5, fig.height = 4.5, dpi = 600}
+topN = areaData[order(-areaData$n_elev), ][1:12, ]
+ord = topN$community[order(topN$n_elev)]
+topN$community = factor(topN$community, levels = unique(ord))
+
+ggplot(topN, aes(x = n_elev, y = community, fill = clinic_per_10k)) +
+  geom_col(width = 0.72) +
+  cont_fill("BuPu", "Clinics per 10,000 residents\n(WIC + FQHC)") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.06))) +
+  labs(title = "Elevated childhood lead counts and clinic access",
+       subtitle = "The twelve community areas with the most children with elevated BLL, 2023-2025",
+       x = "Children with elevated BLL (count)",
+       y = NULL) +
+  guides(fill = guide_colourbar(barwidth = unit(0.5, "cm"),
+                                barheight = unit(5.5, "cm"))) +
+  theme_bw() +
+  theme(plot.title = element_text(size = 12, face = "bold"),
+        plot.subtitle = element_text(size = 9, face = "bold"),
+        panel.grid.major.y = element_blank(),
+        legend.position = "right",
+        legend.direction = "vertical",
+        legend.title = element_text(size = 8),
+        legend.text = element_text(size = 8))
+```
+
+
+**Related:** clinic rate choropleth with WIC (larger) and FQHC (smaller) sites overlaid.
+
+```{r clinic-map, fig.width = 7, fig.height = 8, dpi = 600}
+ggplot() +
+  geom_sf(data = communities, aes(fill = clinic_per_10k), color = "white",
+          linewidth = 0.18) +
+  geom_point(data = fqhcPts, aes(x = long, y = lat),
+             shape = 21, size = 1.7, fill = "white", color = "grey10",
+             stroke = 0.45, alpha = 0.9) +
+  geom_point(data = wicPts, aes(x = long, y = lat),
+             shape = 21, size = 2.5, fill = "white", color = "grey10",
+             stroke = 0.7) +
+  cont_fill("BuPu", "WIC + FQHC\nper 10,000") +
+  coord_sf(xlim = c(cityBox["xmin"], cityBox["xmax"]),
+           ylim = c(cityBox["ymin"], cityBox["ymax"]),
+           expand = FALSE) +
+  labs(title = "WIC and FQHC clinic access by community area") +
+  sharedMapTheme +
+  theme(plot.title = element_text(size = 12, face = "bold", hjust = 0.5,
+                                  margin = margin(b = 2)),
+        legend.key.width = unit(1.4, "cm"))
+```
+
+
+## **B. Pipes versus measured lead**
+
+Pipe share vs childhood lead; color = child opportunity; line = LOESS (no SE ribbon).
+
+```{r pipes-vs-bll, fig.width = 7.5, fig.height = 5, dpi = 600}
+markNames = c("Englewood", "West Ridge", "West Englewood", "Loop",
+              "Mount Greenwood", "Edison Park", "Near South Side", "Fuller Park",
+              "Oakland")
+lab = areaData[areaData$community %in% markNames, ]
+
+ggplot(areaData, aes(x = pct_LU, y = bll, color = opportunity)) +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "grey35",
+              linewidth = 0.7) +
+  geom_point(size = 2.6, alpha = 0.9) +
+  label_communities(lab, aes(x = pct_LU, y = bll, label = community)) +
+  coi_color("Child opportunity") +
+  scale_x_continuous(labels = function(x) paste0(x, "%"),
+                     limits = c(0, 100),
+                     expand = expansion(mult = c(0.01, 0.02))) +
+  scale_y_continuous(labels = function(x) paste0(x, "%"),
+                     limits = c(0, 10.4),
+                     expand = expansion(mult = c(0.01, 0.02))) +
+  labs(title = "Pipe share versus childhood lead, by child opportunity",
+       subtitle = "Each point is a community area, line = LOESS smooth",
+       x = "Lead or suspected service lines (%)",
+       y = ylab_bll) +
+  theme_bw() +
+  theme(plot.title = element_text(size = 12, face = "bold"),
+        plot.subtitle = element_text(size = 9, face = "bold"),
+        legend.position = "inside",
+        legend.position.inside = c(0.02, 0.98),
+        legend.justification = c(0, 1),
+        legend.title = element_text(size = 8),
+        legend.text = element_text(size = 8),
+        legend.background = element_rect(fill = alpha("white", 0.85),
+                                         color = "grey80"))
+```
+
+
+## **C. Childhood lead by prenatal-care quartile**
+
+Childhood lead by prenatal-care quartile (Q1 lowest); points colored by child opportunity.
+
+```{r prenatal-boxplot, fig.width = 7, fig.height = 4.5, dpi = 600}
+labPre = areaData[areaData$community %in% c(
+  "Englewood", "West Englewood", "Lincoln Park", "Loop"), ]
+
+# Jitter computed once so the labels point at the exact jittered dots
+set.seed(1)
+areaData$pre_x = as.numeric(areaData$pre_q) + runif(nrow(areaData), -0.12, 0.12)
+labPre = areaData[areaData$community %in% labPre$community, ]
+
+# Fixed label anchors so Loop / Lincoln Park / West Englewood stay readable.
+# Englewood keeps the default repel placement above its point.
+labEng = labPre[labPre$community == "Englewood", ]
+labFixed = labPre[labPre$community %in% c("Loop", "Lincoln Park", "West Englewood"), ]
+labFixed$lx = labFixed$pre_x
+labFixed$ly = labFixed$bll
+labFixed$hj = 0.5
+labFixed$vj = 0.5
+i = labFixed$community == "Loop"
+# Left of the Q4 point, nudged slightly up from the axis
+labFixed$lx[i] = labFixed$pre_x[i] - 0.34
+labFixed$ly[i] = labFixed$bll[i] + 0.55
+labFixed$hj[i] = 1
+labFixed$vj[i] = 0.5
+i = labFixed$community == "Lincoln Park"
+# Above-right of the point; clip off + right margin so the full name fits
+labFixed$lx[i] = labFixed$pre_x[i] + 0.20
+labFixed$ly[i] = 2.05
+labFixed$vj[i] = 0
+labFixed$hj[i] = 0
+i = labFixed$community == "West Englewood"
+labFixed$lx[i] = labFixed$pre_x[i] + 0.12
+labFixed$hj[i] = 0
+
+ggplot(areaData, aes(y = bll)) +
+  geom_boxplot(aes(x = as.numeric(pre_q), group = pre_q), width = 0.55,
+               fill = "grey88", color = "grey30", outlier.shape = NA) +
+  geom_point(aes(x = pre_x, color = opportunity), alpha = 0.9, size = 2.3) +
+  label_communities(labEng, aes(x = pre_x, y = bll, label = community)) +
+  geom_segment(
+    data = labFixed, aes(x = pre_x, y = bll, xend = lx, yend = ly),
+    inherit.aes = FALSE, color = "black", linewidth = 0.3
+  ) +
+  geom_text(
+    data = labFixed, aes(x = lx, y = ly, label = community, hjust = hj, vjust = vj),
+    inherit.aes = FALSE, color = "grey15", size = 3
+  ) +
+  scale_x_continuous(breaks = 1:4,
+                     labels = c("Q1\n(lowest care)", "Q2", "Q3",
+                                "Q4\n(highest care)")) +
+  coi_color("Child opportunity", pad_max = TRUE) +
+  scale_y_continuous(labels = function(x) paste0(x, "%"),
+                     expand = expansion(mult = c(0.01, 0.02))) +
+  coord_cartesian(ylim = c(0, 10.4), xlim = c(0.6, 4.7), clip = "off") +
+  labs(title = "Childhood lead by prenatal-care quartile",
+       subtitle = "Each point is a community area, colored by child opportunity",
+       x = "First-trimester prenatal care (quartile)",
+       y = ylab_bll) +
+  theme_bw() +
+  theme(plot.title = element_text(size = 12, face = "bold"),
+        plot.subtitle = element_text(size = 9, face = "bold"),
+        panel.grid.major.x = element_blank(),
+        legend.position = "inside",
+        legend.position.inside = c(0.98, 0.98),
+        legend.justification = c(1, 1),
+        legend.direction = "horizontal",
+        legend.title = element_text(size = 8),
+        legend.text = element_text(size = 8),
+        legend.key.width = unit(1.1, "cm"),
+        legend.margin = margin(5.5, 14, 5.5, 5.5),
+        legend.background = element_rect(fill = alpha("white", 0.85),
+                                         color = "grey80"),
+        plot.margin = margin(5.5, 28, 5.5, 5.5))
+```
+
+
+## **D. Residual childhood lead after prenatal care**
+
+Residual map (actual − predicted from prenatal care) with linked scatter. Orange = above prediction; blue = below.
+
+```{r make-resid-map}
+# Draws the residual choropleth for Figure D. coord_sf() comes last so overlay
+# layers do not replace the coordinate system, and the labels are added after the
+# fill layer so the names stay readable. skip_labels names areas that get a callout
+# instead of an in-map label.
+make_resid_map = function(dat_sf, lab_size = 2, skip_labels = character(0)) {
+  rmax = ceiling(10 * max(abs(dat_sf$resid_prenatal), na.rm = TRUE)) / 10
+  ggplot(dat_sf) +
+    geom_sf(aes(fill = resid_prenatal), color = "white", linewidth = 0.25) +
+    sharedMapTheme +
+    theme(legend.key.width = unit(1.4, "cm")) +
+    resid_fill(rmax) +
+    label_map_communities(dat_sf[!dat_sf$community %in% skip_labels, ],
+                          size = lab_size) +
+    coord_sf(xlim = c(cityBox["xmin"], cityBox["xmax"]),
+             ylim = c(cityBox["ymin"], cityBox["ymax"]),
+             expand = FALSE)
+}
+```
+
+```{r residual-map, fig.show = "hide"}
+# Map panel of Figure D. It is drawn together with the scatterplot in residual-combined.
+rmaxMap = ceiling(10 * max(abs(communities$resid_prenatal), na.rm = TRUE)) / 10
+
+# Pad left for the Englewood callout (off-map); modest right pad for West Ridge.
+rawBox = st_bbox(communities)
+spanXd = as.numeric(rawBox["xmax"] - rawBox["xmin"])
+spanYd = as.numeric(rawBox["ymax"] - rawBox["ymin"])
+cityBoxD = rawBox
+# Minimal left pad so the city sits next to the legend; restore the pre-crop
+# right pad so the lakefront is fully framed (not cut at West Ridge).
+cityBoxD["xmin"] = rawBox["xmin"] - 0.012 * spanXd
+cityBoxD["xmax"] = rawBox["xmax"] + 0.08 * spanXd
+cityBoxD["ymin"] = rawBox["ymin"] - 0.010 * spanYd
+cityBoxD["ymax"] = rawBox["ymax"] + 0.008 * spanYd
+
+# Callouts for the two areas furthest above their prediction.
+callAreas = c("Englewood", "West Ridge")
+callSf = communities[match(callAreas, communities$community), ]
+callXY = st_coordinates(make_map_lab_pts(callSf))
+callPred = callSf$bll - callSf$resid_prenatal
+# Wrapped callout text so labels stay compact on the map edge.
+callTxtWrap = sprintf("%s:\n%s%% actual\nvs %s%% predicted", callAreas,
+                      fmt_num(callSf$bll), fmt_num(callPred))
+# West Ridge: further right so the wrapped label clears the highlighted area
+wrLabX = callXY[2, 1] + 0.055
+# Englewood: down-left of the area (SW corner), left of Mount Greenwood
+egLabX = -87.760
+egLabY = 41.698
+
+pResidMap = make_resid_map(communities, lab_size = 1.7, skip_labels = callAreas) +
+  geom_sf(data = callSf, fill = NA, color = "black", linewidth = 0.6,
+          inherit.aes = FALSE) +
+  # West Ridge: wrapped label just east of the neighborhood
+  annotate("segment", x = callXY[2, 1] + 0.008, xend = wrLabX - 0.006,
+           y = callXY[2, 2], yend = callXY[2, 2], linewidth = 0.3) +
+  annotate("text", x = wrLabX, y = callXY[2, 2], hjust = 0, vjust = 0.5,
+           label = callTxtWrap[2], size = 2.35, fontface = "bold",
+           lineheight = 0.85) +
+  # Englewood: down-left of the area
+  annotate("segment", x = egLabX + 0.008, xend = callXY[1, 1] - 0.008,
+           y = egLabY, yend = callXY[1, 2] - 0.014, linewidth = 0.3) +
+  annotate("text", x = egLabX, y = egLabY, hjust = 1, vjust = 0.5,
+           label = callTxtWrap[1], size = 2.35,
+           fontface = "bold", lineheight = 0.85) +
+  # Override shared cityBox with the Figure D window
+  coord_sf(xlim = c(cityBoxD["xmin"], cityBoxD["xmax"]),
+           ylim = c(cityBoxD["ymin"], cityBoxD["ymax"]),
+           expand = FALSE) +
+  labs(title = "Choropleth map: actual minus predicted childhood lead rate") +
+  guides(fill = guide_colourbar(title.position = "top",
+                                theme = theme(legend.key.width = unit(0.35, "cm"),
+                                              legend.key.height = unit(3, "cm")))) +
+  theme(plot.title = element_text(size = 10, face = "bold", hjust = 0.5,
+                                  margin = margin(b = 2)),
+        legend.position = "right",    # extracted for the mid-column in residual-combined
+        legend.justification = c(0.5, 0.5),
+        legend.direction = "vertical",
+        legend.title = element_text(size = 7.5),
+        legend.text = element_text(size = 7.5),
+        plot.margin = margin(2, 2, 2, 2))
+```
+
+Each map color is one subtraction: the area's actual childhood lead rate minus the rate its prenatal care level predicts. Englewood (actual 9.5%, predicted 4.6%) and West Ridge (7.6% versus 2.9%) are the two largest orange gaps. White means prenatal care alone accounts for the rate, not that the area has no lead. In the scatterplot, each point is a community area, the line is the prediction, and the vertical segment from each point to the line is that area's map color. Both panels share one color legend, placed between the scatterplot and the map.
+
+```{r residual-explainer, fig.show = "hide"}
+# Scatterplot panel of Figure D. It shows how each map color is made.
+labX = areaData[areaData$community %in% c("Englewood", "West Ridge",
+                                           "West Englewood", "Fuller Park"), ]
+areaData$pred_prenatal = areaData$bll - areaData$resid_prenatal
+
+pResidExp = ggplot(areaData, aes(x = prenatal, y = bll)) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "grey25",
+              linewidth = 0.8, fullrange = TRUE) +
+  geom_segment(aes(xend = prenatal, yend = pred_prenatal, color = resid_prenatal),
+               linewidth = 0.6) +
+  geom_point(aes(fill = resid_prenatal), shape = 21, color = "grey35",
+             size = 2.4, stroke = 0.35) +
+  label_communities(labX, aes(x = prenatal, y = bll, label = community), size = 2.4) +
+  scale_color_gradient2(low = "royalblue", mid = "white", high = "darkorange",
+                        midpoint = 0, limits = c(-rmaxMap, rmaxMap),
+                        guide = "none") +
+  resid_fill(rmaxMap) +
+  scale_x_continuous(labels = function(x) paste0(x, "%")) +
+  scale_y_continuous(labels = function(x) paste0(x, "%")) +
+  coord_cartesian(ylim = c(0, 10.4)) +
+  labs(title = "Scatterplot: childhood lead vs. prenatal care",
+       x = "Births with first-trimester prenatal care (%)",
+       y = ylab_bll) +
+  theme_bw() +
+  theme(plot.title = element_text(size = 10, face = "bold", hjust = 0.5,
+                                  margin = margin(b = 2)),
+        axis.title = element_text(size = 9),
+        legend.position = "none",
+        # Keep the scatter panel square (taller relative to its width).
+        aspect.ratio = 1)
+```
+
+```{r residual-combined, fig.width = 11, fig.height = 6.8, dpi = 600}
+# Assemble with grid viewports. Scatter grows from its top-left; map position
+# is fixed; legend can sit over the map's left white space.
+scatterSidePrevIn = 4.25
+scatterSideIn = 4.60
+# Center shifts by half the side growth; notes follow that same shift.
+notesShiftIn = (scatterSideIn - scatterSidePrevIn) / 2
+scatterTopPadIn = 0.20
+# Freeze the map where it was (when scatter was 3.85 in) so it does not shift.
+xMap0 = 4.40 / 11
+# Legend stays put (may still overlap map pad).
+legWidthIn = 0.53
+legCenterIn = 5.25
+xLeg0 = (legCenterIn - legWidthIn / 2) / 11
+xLeg1 = (legCenterIn + legWidthIn / 2) / 11
+# Keep a clear gap between the scatter's right edge and the legend.
+stopifnot(scatterSideIn < (legCenterIn - legWidthIn / 2) - 0.12)
+
+scatterTmp = tempfile(fileext = ".png")
+ggplot2::ggsave(
+  scatterTmp,
+  pResidExp +
+    theme(aspect.ratio = 1,
+          plot.margin = margin(2, 4, 4, 2),
+          # Smidge of space between the scatter title and the panel box
+          plot.title = element_text(size = 10, face = "bold", hjust = 0.5,
+                                    margin = margin(b = 10, t = 2))),
+  width = scatterSideIn, height = scatterSideIn, dpi = 600,
+  bg = "white"
+)
+scatterRaster = png::readPNG(scatterTmp)
+unlink(scatterTmp)
+
+legPlot = pResidMap +
+  guides(fill = guide_colourbar(title.position = "top", direction = "vertical",
+                                barwidth = unit(0.28, "cm"),
+                                barheight = unit(1.9, "in"))) +
+  theme(legend.position = "right",
+        legend.margin = margin(0, 0, 0, 0),
+        legend.title = element_text(size = 7),
+        legend.text = element_text(size = 7))
+legGb = ggplotGrob(legPlot)
+legIdx = which(grepl("guide-box", legGb$layout$name))
+legNative = legGb$grobs[[legIdx[1]]]
+
+pMapNoLeg = pResidMap +
+  theme(legend.position = "none",
+        plot.margin = margin(0, 0, 0, 0))
+gMap = ggplotGrob(pMapNoLeg)
+
+readNotes = grid::grobTree(
+  grid::textGrob(
+    "How to read the scatterplot:",
+    x = 0.14, y = 0.95, hjust = 0, vjust = 1,
+    gp = grid::gpar(fontsize = 8.5, fontface = "bold", col = "grey15")
+  ),
+  grid::textGrob(
+    paste0(
+      "Line: shows rate predicted from prenatal care\n",
+      "Vertical segment: shows residual, actual minus predicted\n",
+      "Above the line: area has more lead than predicted (positive residual, orange)\n",
+      "Below the line: area has less than predicted (negative residual, blue)"
+    ),
+    x = 0.14, y = 0.72, hjust = 0, vjust = 1,
+    gp = grid::gpar(fontsize = 8, lineheight = 1.08, col = "grey15")
+  )
+)
+
+titleGrob = grid::textGrob(
+  "Childhood lead compared with what prenatal care predicts",
+  x = unit(0.12, "in"), hjust = 0,
+  gp = grid::gpar(fontsize = 13, fontface = "bold", col = "grey10")
+)
+
+grid::grid.newpage()
+# Title strip (left-justified)
+grid::pushViewport(grid::viewport(y = 1, height = unit(0.38, "in"),
+                                  just = "top"))
+grid::grid.draw(titleGrob)
+grid::popViewport()
+
+# Body under the title
+grid::pushViewport(grid::viewport(
+  y = 0, height = unit(1, "npc") - unit(0.42, "in"), just = "bottom"
+))
+
+# Larger square scatter, still anchored at its top-left
+grid::pushViewport(grid::viewport(
+  x = 0,
+  y = unit(1, "npc") - unit(scatterTopPadIn, "in"),
+  width = unit(scatterSideIn, "in"),
+  height = unit(scatterSideIn, "in"), just = c("left", "top")
+))
+grid::grid.draw(grid::rasterGrob(scatterRaster, width = unit(1, "npc"),
+                                 height = unit(1, "npc"), interpolate = TRUE))
+grid::popViewport()
+
+# Reading notes follow the scatter center's shift (down and right by half growth)
+grid::pushViewport(grid::viewport(
+  x = unit(0.22 + notesShiftIn, "in"),
+  y = unit(1, "npc") - unit(scatterTopPadIn + scatterSideIn + 0.28 - notesShiftIn, "in"),
+  width = unit(scatterSideIn, "in"),
+  height = unit(0.95, "in"),
+  just = c("left", "top")
+))
+grid::grid.draw(readNotes)
+grid::popViewport()
+
+# Legend position unchanged
+grid::pushViewport(grid::viewport(
+  x = (xLeg0 + xLeg1) / 2, y = 0.50,
+  width = xLeg1 - xLeg0, height = 0.55,
+  just = "center"
+))
+grid::grid.draw(legNative)
+grid::popViewport()
+
+# Map stays fixed
+grid::pushViewport(grid::viewport(
+  x = xMap0, y = 0, width = 1 - xMap0, height = 1,
+  just = c("left", "bottom")
+))
+grid::grid.draw(gMap)
+grid::popViewport()
+
+grid::popViewport()  # body
+```
+
+
+## **E. Funnel plot: which areas differ from the citywide rate?**
+
+Funnel: elevated rate vs children tested (*n* = elevated count / rate). Shaded = chance-only limits; dotted = widened. Four 0%-rate areas omitted (no recoverable *n*).
+
+```{r funnel-data}
+funnelAll = areaData[, c("community", "area_num", "bll", "n_elev", "pop")]
+zeroAreas = funnelAll$community[!(funnelAll$bll > 0)]
+zeroNames = paste(sort(zeroAreas), collapse = ", ")
+funnel = funnelAll[funnelAll$bll > 0, ]
+funnel$n_tested = funnel$n_elev / (funnel$bll / 100)
+funnel$n_int = pmax(1L, as.integer(round(funnel$n_tested)))
+funnel$rate = funnel$bll / 100
+
+cityP = sum(funnel$n_elev) / sum(funnel$n_tested)
+
+# Control limits from a normal approximation to the binomial. Exact qbinom limits
+# are too jagged to draw as a smooth funnel.
+funnel_limits = function(n, p, phi = 1) {
+  se = sqrt(phi * p * (1 - p) / n)
+  data.frame(
+    n = n,
+    lo998 = pmax(0, p - qnorm(0.999) * se),
+    lo95  = pmax(0, p - qnorm(0.975) * se),
+    hi95  = pmin(1, p + qnorm(0.975) * se),
+    hi998 = pmin(1, p + qnorm(0.999) * se)
+  )
+}
+
+# Overdispersion: if every area shared the citywide risk, the standardized
+# distances (z) would have a variance of 1. They are much more spread out, so the
+# limits are widened by a factor phi. phi is the mean of z squared after the most
+# extreme 10% of areas at each end are capped, so a few outliers do not set it.
+funnel$z = (funnel$rate - cityP) / sqrt(cityP * (1 - cityP) / funnel$n_tested)
+zLo = quantile(funnel$z, 0.1)
+zHi = quantile(funnel$z, 0.9)
+phi = max(1, mean(pmin(pmax(funnel$z, zLo), zHi)^2))
+
+fl = funnel_limits(funnel$n_tested, cityP)                    # chance only
+flAdj = funnel_limits(funnel$n_tested, cityP, phi)            # widened by phi
+names(flAdj) = paste0(names(flAdj), "_adj")
+funnel = cbind(funnel, fl[, -1], flAdj[, -1])
+
+funnelLevels = c("Above 99.8% limit", "Above 95% limit", "Within 95% limits",
+                 "Below 95% limit", "Below 99.8% limit")
+classify_funnel = function(rate, hi998, hi95, lo95, lo998) {
+  factor(ifelse(rate > hi998, funnelLevels[1],
+         ifelse(rate > hi95, funnelLevels[2],
+         ifelse(rate < lo998, funnelLevels[5],
+         ifelse(rate < lo95, funnelLevels[4], funnelLevels[3])))),
+         levels = funnelLevels)
+}
+# Chance-only classes (for comparison) and classes using the widened limits
+# (used for the point colors and labels).
+funnel$cls_chance = classify_funnel(funnel$rate, funnel$hi998, funnel$hi95,
+                                    funnel$lo95, funnel$lo998)
+funnel$cls = classify_funnel(funnel$rate, funnel$hi998_adj, funnel$hi95_adj,
+                             funnel$lo95_adj, funnel$lo998_adj)
+
+cat(sprintf("Citywide rate p = %.2f%% (%d elevated / %.0f tested, %d areas)\n",
+            100 * cityP, sum(funnel$n_elev), sum(funnel$n_tested), nrow(funnel)))
+cat(sprintf("Omitted 0%%-rate areas (%d): %s\n", length(zeroAreas), zeroNames))
+cat(sprintf("Overdispersion factor phi = %.2f (limits widened by x%.2f)\n", phi, sqrt(phi)))
+cat("Chance-only classes:\n")
+print(table(funnel$cls_chance))
+cat("Widened-limit classes:\n")
+print(table(funnel$cls))
+```
+
+```{r funnel-plot, fig.width = 7, fig.height = 4.5, dpi = 600}
+nGrid = seq(max(20, floor(min(funnel$n_tested) * 0.85)),
+            ceiling(max(funnel$n_tested) * 1.05), length.out = 400)
+band = funnel_limits(nGrid, cityP)                 # chance only (shaded)
+bandAdj = funnel_limits(nGrid, cityP, phi)         # widened by phi (dashed)
+
+funnelColors = c("Above 99.8% limit" = "darkred",
+                 "Above 95% limit"   = "salmon",
+                 "Within 95% limits" = "grey50",
+                 "Below 95% limit"   = "lightgreen",
+                 "Below 99.8% limit" = "forestgreen")
+
+# Labels: every area outside the widened 95% limits.
+labF = funnel[funnel$cls != "Within 95% limits", ]
+
+ggplot() +
+  geom_ribbon(data = band, aes(x = n, ymin = 100 * lo998, ymax = 100 * hi998),
+              fill = "grey80", alpha = 0.35) +
+  geom_ribbon(data = band, aes(x = n, ymin = 100 * lo95, ymax = 100 * hi95),
+              fill = "grey70", alpha = 0.28) +
+  # Widened limits are dotted. The 99.8% lines are darker and the 95% lines are
+  # lighter, tinted red above and green below to match the point colors.
+  geom_line(data = bandAdj, aes(x = n, y = 100 * hi998), linetype = "dotted",
+            color = "#C45C5C", linewidth = 0.8) +
+  geom_line(data = bandAdj, aes(x = n, y = 100 * lo998), linetype = "dotted",
+            color = "#4F9A4F", linewidth = 0.8) +
+  geom_line(data = bandAdj, aes(x = n, y = 100 * hi95), linetype = "dotted",
+            color = "#E09085", linewidth = 0.8) +
+  geom_line(data = bandAdj, aes(x = n, y = 100 * lo95), linetype = "dotted",
+            color = "#8BC88B", linewidth = 0.8) +
+  geom_hline(yintercept = 100 * cityP, color = "grey15", linewidth = 0.6) +
+  annotate("text", x = max(nGrid) - 0.02 * diff(range(nGrid)), y = 100 * cityP,
+           vjust = 1.6, hjust = 1,
+           size = 2.8, fontface = "bold", color = "grey15",
+           label = sprintf("Citywide rate %s%%", fmt_num(100 * cityP))) +
+  geom_point(data = funnel, aes(x = n_tested, y = bll, color = cls),
+             size = 2.2, shape = 16) +
+  label_communities(labF, aes(x = n_tested, y = bll, label = community),
+                    size = 2.6) +
+  scale_color_manual(values = funnelColors, name = NULL, drop = TRUE,
+                     labels = c("Above 99.8% limit" = "Above 99.8%",
+                                "Above 95% limit" = "Above 95%",
+                                "Within 95% limits" = "Within limits",
+                                "Below 95% limit" = "Below 95%",
+                                "Below 99.8% limit" = "Below 99.8%")) +
+  scale_x_continuous(labels = comma, expand = expansion(mult = c(0.01, 0.03))) +
+  scale_y_continuous(labels = function(x) paste0(x, "%")) +
+  coord_cartesian(ylim = c(0, 11), expand = FALSE) +
+  labs(title = "Childhood lead rate versus number of children tested",
+       subtitle = "Each point is a community area, the funnel shows how much variation to expect",
+       x = "Children tested (ages 1-5)",
+       y = ylab_bll,
+       caption = sprintf(
+         "%d of 77 areas shown, 0%%-rate areas omitted (%s).\nChildren tested = elevated count / rate.",
+         nrow(funnel), zeroNames)) +
+  theme_bw() +
+  theme(plot.title = element_text(size = 12, face = "bold"),
+        plot.subtitle = element_text(size = 9, face = "bold"),
+        plot.caption = element_text(size = 7, hjust = 0),
+        legend.position = "inside",
+        legend.position.inside = c(0.985, 0.985),   # padded from the right edge
+        legend.justification = c(1, 1),
+        legend.direction = "horizontal",
+        legend.text = element_text(size = 8),
+        legend.margin = margin(t = 2, b = 2, l = 4, r = 4),
+        legend.background = element_rect(fill = alpha("white", 0.85),
+                                         color = "grey80")) +
+  guides(color = guide_legend(nrow = 1))
+```
+
+
+## **F. Bertin matrix: the highest- and lowest-lead community areas**
+
+Bertin: top/bottom 10 areas by childhood lead. Thickness = value within the 20 shown; color = vs citywide mean.
+
+```{r bertin-matrix-mean-color, fig.width = 9, fig.height = 6, dpi = 600}
+# Columns are ordered so related measures sit together: outcome, lead sources
+# (pipes, then pre-1980 housing), and community conditions. The numbers in
+# bertinGroups are the first and last column of each group.
+bertinGroups = list("Outcome" = c(1, 1), "Lead sources" = c(2, 4),
+                    "Community conditions" = c(5, 6))
+bertinColsMean = data.frame(
+  var = c("bll", "pct_LGRRU", "pct_NL", "houage", "opportunity",
+          "clinic_per_10k"),
+  label = c("Childhood\nlead rate (%)", "Lead, GRR or\nsuspected\npipes (%)",
+            "Not-lead\npipes (%)",
+            "Housing\nbuilt before\n1980 (%)", "Child\nopportunity",
+            "WIC + FQHC\nper 10,000"),
+  stringsAsFactors = FALSE
+)
+nColMean = nrow(bertinColsMean)
+
+topIdxMean = order(-areaData$bll)[1:10]
+botIdxMean = order(areaData$bll)[1:10]
+botIdxMean = botIdxMean[order(-areaData$bll[botIdxMean])]
+rowIdxMean = c(topIdxMean, NA, botIdxMean)
+nRowMean = length(rowIdxMean)
+shownMean = areaData[c(topIdxMean, botIdxMean), ]
+
+bertinMeanColors = c(
+  "Below average" = "darkblue",
+  "At or above average" = "darkorange"
+)
+
+bertinLongMean = do.call(rbind, lapply(seq_len(nColMean), function(j) {
+  v = bertinColsMean$var[j]
+  rng = range(shownMean[[v]], na.rm = TRUE)
+  cityMean = mean(areaData[[v]], na.rm = TRUE)
+  raw = areaData[[v]][rowIdxMean]
+  scaled = (raw - rng[1]) / (rng[2] - rng[1])
+  data.frame(
+    col = j,
+    row = seq_len(nRowMean),
+    value = raw,
+    scaled = scaled,
+    mean_grp = ifelse(is.na(raw), NA_character_,
+                      ifelse(raw >= cityMean,
+                             "At or above average",
+                             "Below average")),
+    lw = 0.4 + 4.6 * scaled,
+    stringsAsFactors = FALSE
+  )
+}))
+bertinLongMean = bertinLongMean[!is.na(bertinLongMean$value), ]
+bertinLongMean$mean_grp = factor(
+  bertinLongMean$mean_grp,
+  levels = c("Below average", "At or above average")
+)
+bertinLongMean$y = nRowMean + 1 - bertinLongMean$row
+
+rowLabsMean = ifelse(is.na(rowIdxMean), "",
+                     as.character(areaData$community[rowIdxMean]))
+rangeLabMean = vapply(seq_len(nColMean), function(j) {
+  rng = range(shownMean[[bertinColsMean$var[j]]], na.rm = TRUE)
+  paste0(fmt_num(rng[1]), " - ", fmt_num(rng[2]))
+}, character(1))
+cityAvgLabMean = vapply(seq_len(nColMean), function(j) {
+  fmt_num(mean(areaData[[bertinColsMean$var[j]]], na.rm = TRUE))
+}, character(1))
+
+ggplot(bertinLongMean) +
+  geom_hline(yintercept = seq_len(nRowMean), color = "grey92", linewidth = 0.3) +
+  geom_segment(aes(x = col - 0.4, xend = col + 0.4, y = y, yend = y,
+                   color = mean_grp, linewidth = lw),
+               lineend = "butt") +
+  bertin_header(bertinColsMean$label, nRowMean, bertinGroups) +
+  annotate("text", x = (nColMean + 1) / 2, y = nRowMean + 1 - 11,
+           label = "Ten highest above   |   Ten lowest below",
+           size = 2.8, color = "grey40", fontface = "italic") +
+  annotate("text", x = seq_len(nColMean), y = -0.05, label = rangeLabMean,
+           size = 2.5, color = "grey35") +
+  annotate("text", x = 0.5, y = -0.05, label = "Range shown:", size = 2.5,
+           color = "grey35", hjust = 1) +
+  annotate("text", x = seq_len(nColMean), y = -0.55, label = cityAvgLabMean,
+           size = 2.5, color = "grey35") +
+  annotate("text", x = 0.5, y = -0.55, label = "Citywide avg:", size = 2.5,
+           color = "grey35", hjust = 1) +
+  scale_color_manual(values = bertinMeanColors, name = NULL,
+                     drop = FALSE) +
+  scale_linewidth_identity() +
+  scale_x_continuous(breaks = NULL, limits = c(0.45, nColMean + 0.55),
+                     expand = c(0, 0)) +
+  scale_y_continuous(breaks = seq_len(nRowMean),
+                     labels = rev(rowLabsMean),
+                     limits = c(-1.0, nRowMean + 4), expand = c(0, 0)) +
+  coord_cartesian(clip = "off") +
+  labs(title = "Highest- and lowest-lead community areas compared",
+       subtitle = "Thicker bar = higher value, scaled within the 20 areas shown\nColor = value versus the citywide average",
+       x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(panel.grid = element_blank(),
+        axis.text.y = element_text(size = 8, color = "black"),
+        plot.title = element_text(size = 12, face = "bold"),
+        plot.subtitle = element_text(size = 9, face = "bold"),
+        legend.position = "right",
+        legend.direction = "vertical",
+        legend.text = element_text(size = 8.5),
+        legend.spacing.y = unit(4, "pt"),
+        plot.margin = margin(8, 12, 8, 8)) +
+  guides(color = guide_legend(override.aes = list(linewidth = 4),
+                              ncol = 1, byrow = TRUE))
+```
+
+
+## **G. Two-by-two choropleth: child opportunity and pipe share**
+
+Median split on opportunity and pipe share (2×2). Inset key = legend; dark red = low COI / high pipes.
+
+```{r two-by-two, fig.width = 7, fig.height = 8, dpi = 600}
+medOpp = median(areaData$opportunity, na.rm = TRUE)
+medLU = median(areaData$pct_LU, na.rm = TRUE)
+
+catLevels = c("Low COI / Low pipes", "Low COI / High pipes",
+              "High COI / Low pipes", "High COI / High pipes")
+# Ties go to the higher-concern side: an area exactly at the opportunity median
+# counts as "Low COI" and one exactly at the pipe median counts as "High pipes".
+# (With 77 areas the median is an actual area's value: Englewood's pipe share
+# and Garfield Ridge's opportunity score.)
+areaData$cat2x2 = factor(
+  paste0(ifelse(areaData$opportunity <= medOpp, "Low", "High"), " COI / ",
+         ifelse(areaData$pct_LU >= medLU, "High", "Low"), " pipes"),
+  levels = catLevels)
+catColors = c("Low COI / Low pipes"   = "orange",
+              "Low COI / High pipes"  = "firebrick",   # highest concern
+              "High COI / Low pipes"  = "turquoise3",  # lowest concern
+              "High COI / High pipes" = "forestgreen")
+catText = c("Low COI / Low pipes" = "black", "Low COI / High pipes" = "black",
+            "High COI / Low pipes" = "black", "High COI / High pipes" = "black")
+
+communities$cat2x2 = areaData$cat2x2[match(communities$area_num, areaData$area_num)]
+catN = table(areaData$cat2x2)
+
+labPts = make_map_lab_pts(communities)
+labPts$txt = unname(catText[as.character(communities$cat2x2)])
+
+# Inset 2x2 legend in the blank southwest corner of the map (lon/lat units).
+# Columns go from low to high pipe share. Rows go from low opportunity at the
+# bottom to high at the top, so low concern is top-left and high concern is
+# bottom-right.
+gx0 = -87.865
+gy0 = 41.665
+cw = 0.05
+ch = 0.026
+leg = data.frame(
+  cat = c("High COI / Low pipes", "High COI / High pipes",
+          "Low COI / Low pipes",  "Low COI / High pipes"),
+  col = c(0, 1, 0, 1), row = c(1, 1, 0, 0),
+  tag = c("Low concern", "", "", "High concern"),
+  stringsAsFactors = FALSE
+)
+leg$xmin = gx0 + leg$col * cw
+leg$xmax = leg$xmin + cw
+leg$ymin = gy0 + leg$row * ch
+leg$ymax = leg$ymin + ch
+leg$lab = paste0(ifelse(nzchar(leg$tag), paste0(leg$tag, "\n"), ""),
+                 "n = ", as.integer(catN[leg$cat]))
+leg$txt = unname(catText[leg$cat])
+leg$fill = unname(catColors[leg$cat])
+
+ggplot(communities) +
+  geom_sf(aes(fill = cat2x2), color = "white", linewidth = 0.25) +
+  geom_sf_text(data = labPts, aes(label = lab, color = txt), size = 1.7,
+               fontface = "bold", lineheight = 0.85, inherit.aes = FALSE,
+               fun.geometry = function(g) g) +
+  scale_color_identity() +
+  scale_fill_manual(values = catColors, breaks = catLevels, guide = "none") +
+  # Inset legend
+  annotate("rect", xmin = leg$xmin, xmax = leg$xmax, ymin = leg$ymin,
+           ymax = leg$ymax, fill = leg$fill, color = "white", linewidth = 0.4) +
+  annotate("text", x = (leg$xmin + leg$xmax) / 2, y = (leg$ymin + leg$ymax) / 2,
+           label = leg$lab, color = leg$txt, size = 2.3, fontface = "bold",
+           lineheight = 0.9) +
+  annotate("text", x = gx0 + cw, y = gy0 + 2 * ch + 0.017,
+           label = "Burden area categories", size = 2.6, fontface = "bold") +
+  annotate("text", x = gx0 + c(0.5, 1.5) * cw, y = gy0 + 2 * ch + 0.003,
+           label = c("Low pipes", "High pipes"), vjust = 0, size = 2.5) +
+  annotate("text", x = gx0 - 0.004, y = gy0 + c(1.5, 0.5) * ch, hjust = 1,
+           label = c("High COI", "Low COI"), size = 2.5) +
+  coord_sf(xlim = c(cityBox["xmin"], cityBox["xmax"]),
+           ylim = c(cityBox["ymin"], cityBox["ymax"]),
+           expand = FALSE) +
+  labs(title = "Community areas by child opportunity and pipe share",
+       subtitle = sprintf("Split at the medians (opportunity %s, pipes %s%%), ties go to the higher-concern group",
+                          fmt_num(medOpp), fmt_num(medLU))) +
+  sharedMapTheme +
+  theme(plot.title = element_text(size = 12, face = "bold", hjust = 0.5,
+                                  margin = margin(b = 4)),
+        plot.subtitle = element_text(size = 9, face = "bold", hjust = 0.5,
+                                     margin = margin(b = 8)),
+        legend.position = "none")
+```
+
+```{r two-by-two-summary}
+# Mean childhood lead rate and elevated count for each of the four groups
+aggregate(cbind(bll, n_elev) ~ cat2x2, areaData,
+          function(x) round(mean(x), 1))
+```
+
+"Concern" labels the input axes, not the outcome. Group means are unweighted area averages; ties at a median go to the higher-concern side.
+
+# **Reference statistics**
+
+```{r reference-stats}
+# Appendix C.1.3-style correlation table: Pearson r, p, and R^2 (= r^2) for
+# every pair cited in the report. Partial correlations use residualized
+# variables. Extra checks (Spearman, population-weighted r, Wilcoxon) are
+# printed as notes under the table.
+wcor = function(x, y, w) {
+  w = w / sum(w)
+  mx = sum(w * x)
+  my = sum(w * y)
+  sum(w * (x - mx) * (y - my)) /
+    sqrt(sum(w * (x - mx)^2) * sum(w * (y - my)^2))
+}
+
+fmt_p = function(p) {
+  if (p < 0.001) return(sprintf("%.2e", p))
+  sprintf("%.3f", p)
+}
+
+pair_row = function(label, x, y) {
+  ct = suppressWarnings(cor.test(x, y))
+  r = unname(ct$estimate)
+  data.frame(
+    Pair = label,
+    r = round(r, 2),
+    p = fmt_p(ct$p.value),
+    R2 = round(r^2, 2),
+    stringsAsFactors = FALSE
+  )
+}
+
+corTab = rbind(
+  pair_row("BLL ~ lead-or-suspected pipe share (pct_LU)",
+           areaData$bll, areaData$pct_LU),
+  pair_row("BLL ~ lead+GRR+suspected share (pct_LGRRU)",
+           areaData$bll, areaData$pct_LGRRU),
+  pair_row("BLL ~ pre-1980 housing", areaData$bll, areaData$houage),
+  pair_row("BLL ~ prenatal care", areaData$bll, areaData$prenatal),
+  pair_row("BLL ~ child opportunity (COI)",
+           areaData$bll, areaData$opportunity),
+  pair_row("BLL ~ uninsured rate", areaData$bll, areaData$uninsured),
+  pair_row("BLL ~ clinics per 10,000",
+           areaData$bll, areaData$clinic_per_10k),
+  pair_row("BLL ~ historical BLL >= 10 (1996-2016)",
+           areaData$bll, areaData$bll_old),
+  pair_row("pct_LU ~ pre-1980 housing",
+           areaData$pct_LU, areaData$houage),
+  pair_row("pct_LU ~ COI", areaData$pct_LU, areaData$opportunity),
+  pair_row("Prenatal care ~ COI",
+           areaData$prenatal, areaData$opportunity),
+  pair_row("pct_LU ~ residual after prenatal",
+           areaData$pct_LU, areaData$resid_prenatal)
+)
+
+pr1 = suppressWarnings(cor.test(
+  resid(lm(pct_LU ~ prenatal, areaData)),
+  resid(lm(bll ~ prenatal, areaData))
+))
+pr2 = suppressWarnings(cor.test(
+  resid(lm(pct_LU ~ prenatal + opportunity, areaData)),
+  resid(lm(bll ~ prenatal + opportunity, areaData))
+))
+corTab = rbind(
+  corTab,
+  data.frame(
+    Pair = "Partial: pct_LU vs BLL | prenatal",
+    r = round(unname(pr1$estimate), 2),
+    p = fmt_p(pr1$p.value),
+    R2 = round(unname(pr1$estimate)^2, 2),
+    stringsAsFactors = FALSE
+  ),
+  data.frame(
+    Pair = "Partial: pct_LU vs BLL | prenatal + COI",
+    r = round(unname(pr2$estimate), 2),
+    p = fmt_p(pr2$p.value),
+    R2 = round(unname(pr2$estimate)^2, 2),
+    stringsAsFactors = FALSE
+  )
+)
+
+knitr::kable(
+  corTab,
+  col.names = c("Pair", "r", "p", "R^2"),
+  caption = "Pearson correlations for Appendix C.1.3 (77 community areas). R^2 = r^2."
+)
+
+corNotes = data.frame(
+  note = c(
+    sprintf("Spearman r(BLL, pct_LU) = %.2f",
+            cor(areaData$bll, areaData$pct_LU, method = "spearman")),
+    sprintf("Spearman r(BLL, prenatal) = %.2f",
+            cor(areaData$bll, areaData$prenatal, method = "spearman")),
+    sprintf("Spearman r(BLL, COI) = %.2f",
+            cor(areaData$bll, areaData$opportunity, method = "spearman")),
+    sprintf("Spearman r(BLL, clinics per 10,000) = %.2f",
+            cor(areaData$bll, areaData$clinic_per_10k, method = "spearman")),
+    sprintf("Population-weighted Pearson r(BLL, pct_LU) = %.2f",
+            wcor(areaData$pct_LU, areaData$bll, areaData$pop)),
+    sprintf("Wilcoxon p (BLL by has_wic) = %.3f",
+            wilcox.test(bll ~ has_wic, areaData, exact = FALSE)$p.value),
+    sprintf("Elevated children in WIC areas = %.0f%%",
+            100 * sum(areaData$n_elev[areaData$has_wic]) / sum(areaData$n_elev))
+  ),
+  stringsAsFactors = FALSE
+)
+knitr::kable(corNotes, col.names = "Notes (not in the main r / p / R^2 table)",
+             caption = "Additional association checks cited in the report text")
+
+medLu = aggregate(bll ~ lu_q, areaData, median)
+names(medLu) = c("Pipe-share quartile", "Median BLL (%)")
+medPre = aggregate(bll ~ pre_q, areaData, median)
+names(medPre) = c("Prenatal-care quartile", "Median BLL (%)")
+knitr::kable(medLu, caption = "Median childhood BLL (%) by pipe-share quartile")
+knitr::kable(medPre, caption = "Median childhood BLL (%) by prenatal-care quartile")
+```
+
+Caveats: the pipe inventory does not show that pipes caused the blood lead rates, paint and water cannot be separated at this grain, and a 0% Atlas rate should not be read as safe water. Lead and suspected pipes are found across the whole city, while measured childhood lead is concentrated and tracks prenatal care and opportunity more than pipe share.
