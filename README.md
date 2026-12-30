@@ -54,7 +54,7 @@ All joined measures are summarized for Chicago's 77 community areas. Rates refle
 
 I cleaned and joined the data in R. I assigned each of the 491,684 pipes to a neighborhood by location; 739 fell outside neighborhood boundaries. For each area, I counted pipes by class, calculated the lead-or-suspected pipe share, counted WIC and FQHC locations per 10,000 residents, rolled census-tract housing age up to the neighborhood using pipe locations, and derived the number of children tested as elevated count divided by rate.
 
-This repository contains the project code in `code/` and the report figures in `report_images/`. The cleaning scripts were written to run from `code/` and to read and write a `data/` folder beside it.
+This repository contains the project code in `code/` and the report figures in `report_figures/`. The cleaning scripts were written to run from `code/` and to read and write a `data/` folder beside it.
 
 1. Place the raw downloads in `data/raw_data/` and extract any zipped folders. Other raw files are unchanged from their download source.
 2. Run `clean_project_data.R` to clean the source data and write the files in `data/clean_data/`.
@@ -82,7 +82,7 @@ A correlation matrix summarized the pairwise linear associations more cleanly th
 
 I also built an interactive explorer in R Shiny so the exploratory analysis was easier to use. The user selects a primary variable and sees its distribution as a histogram or boxplot, a summary table, and a map as a choropleth, hex tiles, or static pipe locations. A secondary variable adds a scatterplot and a Pearson *r*. Selecting a neighborhood highlights and labels it across views.
 
-![R Shiny EDA explorer](report_images/X4_shiny_eda_explorer.png)
+![R Shiny EDA explorer](report_figures/X4_shiny_eda_explorer.png)
 
 The initial maps showed that lead or suspected lead pipes are common across much of the city, with lower shares downtown and along the North Side and lakefront. Elevated childhood lead was not singularly correlated with those pipes. It tracked prenatal care and COI more closely, and clinic access was uneven relative to where elevated rates cluster. That is why the explanatory figures examine pipe inventory against childhood lead and clinic burden, how prenatal care sorts BLLs and where areas sit above or below that prediction, which neighborhoods stand out beyond chance, how the highest- and lowest-BLL areas differ across several variables, and where low COI and high pipe share overlap.
 
@@ -104,7 +104,7 @@ Figure A is a horizontal bar chart of the 12 neighborhoods with the highest elev
 
 Raw clinic counts favor more populated areas, so I used an access rate per 10,000 residents. An earlier version used per 1,000 residents, which collapsed the legend to repeated one-decimal values. An earlier in-plot legend covered some bars, and a legend beneath the plot used too much vertical space, so the final figure keeps a vertical legend on the right.
 
-![Figure A](report_images/A_elevated_counts_clinic_access.png)
+![Figure A](report_figures/A_elevated_counts_clinic_access.png)
 
 These 12 areas hold 54.8% of the city's 1,756 children with high BLLs. West Ridge (148) and Austin (118) alone hold 15%. Clinic access varies widely among these neighborhoods: Englewood has 3.45 sites per 10,000 residents and North Lawndale 2.06, while West Ridge has 0.77, Austin 0.82, New City 0.75, West Englewood 0.71, and South Shore 0.58. The citywide population-weighted average is about 0.82. Clinic presence alone does not capture wait times, provider availability, or travel distance. Clinic access is slightly correlated with high BLLs (*r* = 0.26), which suggests clinics are sometimes, and not always, located where elevated counts are highest.
 
@@ -137,7 +137,7 @@ Figure B is a scatterplot with a LOESS smooth. The two main variables use the st
 
 Red marks low COI and green marks high COI, so areas of greatest concern stand out. Across earlier versions I simplified the title and subtitle, moved the legend into the plot, and removed the LOESS confidence band because the left side of the pipe axis has too few areas for a stable band.
 
-![Figure B](report_images/B_pipes_vs_childhood_lead.png)
+![Figure B](report_figures/B_pipes_vs_childhood_lead.png)
 
 If lead pipes alone drove high BLLs, the points would rise in a tight band. They do not. Pipe share explains about 10% of the variance in high BLLs (*r* = 0.32, *p* = 0.005, *R²* = 0.10). The population-weighted correlation is 0.48. The LOESS line is near flat below 50%, peaks near 85%, and then bends down. Englewood (86% pipes, 9.5% high BLL) and West Ridge (88%, 7.6%) pair large inventories with high rates, while Mount Greenwood (90% pipes), Edison Park (90%), and Fuller Park (84%) show 0% high-BLL rates. Low-COI areas often carry both many pipes and high rates. COI correlates with high BLLs (*r* = -0.57) and with pipe share (*r* = -0.64). The 0% high-BLL areas likely reflect thin screening rather than no lead exposure. West Ridge has moderate COI (31.5) and a high lead rate, so COI is not the whole story either.
 
@@ -155,7 +155,7 @@ Figure C uses boxplots for four quartiles of first-trimester prenatal care, with
 
 The quartile labels make the positions easy to decode. An earlier design colored points by lead-or-suspected pipe share, which did not show a real pattern, so the final figure colors points by COI. I also simplified a wordier title and subtitle.
 
-![Figure C](report_images/C_lead_by_prenatal_quartile.png)
+![Figure C](report_figures/C_lead_by_prenatal_quartile.png)
 
 Median childhood lead falls steadily from 4.86% in the lowest prenatal-care quartile to 3.89%, 1.83%, and 0.55% in the highest (*r* = -0.65, *p* < 0.001, *R²* = 0.42). The lowest-care quartile has mostly low-COI areas (median 17), and the highest-care quartile has mostly high-COI areas (median 56). Grouping the same neighborhoods by lead-or-suspected pipe share gives medians of 1.20%, 3.08%, 2.37%, and 2.09%, which is not a steady pattern.
 
@@ -183,7 +183,7 @@ Figure D pairs a residual scatterplot with a diverging choropleth. I fit high-BL
 
 Earlier versions showed only the map and did not explain the residuals. I added the scatterplot so the residual values are visible, and I added callouts for the two highest-residual neighborhoods.
 
-![Figure D](report_images/D_residual_map_and_explainer.png)
+![Figure D](report_figures/D_residual_map_and_explainer.png)
 
 44 of 77 areas are within 1 percentage point of their prediction, and 13 are beyond 2 percentage points. The largest gaps above prediction are Englewood (+4.92), West Ridge (+4.75), and West Englewood (+2.72). The largest gaps below are Armour Square (-3.79), Fuller Park (-3.83), and Riverdale (-2.97). Residuals barely track pipe share (*r* = 0.13, *p* = 0.256) and do not resemble the pipe-share map. After prenatal care is included, the pipe-share coefficient is 0.012 (*p* = 0.23). Residuals depend on a linear fit, and other fits may do better. Areas with the highest residuals may need more than additional prenatal care.
 
@@ -215,7 +215,7 @@ Figure E is a funnel plot for comparing rates across neighborhoods of different 
 
 The citywide rate among areas with usable counts is 1,756 / 54,148 = 3.24%. An initial design left 42 of 73 areas outside the 95% limits, so I used widened limits. The overdispersion factor is the mean of the 10th-to-90th percentile winsorized squared standardized residuals, about 7.19. Limits are widened by the square root of that factor, about 2.7. Areas with a 0% rate were omitted because imputing their denominators was not defensible.
 
-![Figure E](report_images/E_funnel_plot.png)
+![Figure E](report_figures/E_funnel_plot.png)
 
 Against chance alone, 26 of 73 areas lie outside the 99.8% limits and 42 lie outside the 95% limits, so differences between areas are larger than sampling noise. Against the widened limits, Englewood and West Ridge sit above 99.8%, and West Town alone sits below. Those high standouts match Figure D. Denominators come from a rounded rate, so the tested counts are approximate. Low rates can reflect thin screening. Englewood and West Ridge are not the only neighborhoods that need attention, and they have the clearest signals.
 
@@ -238,7 +238,7 @@ Figure F is a Bertin matrix for the ten highest- and lowest-BLL neighborhoods.
 
 Earlier versions used one color for every neighborhood, or sequential palettes for each variable. The final matrix groups related columns, colors each value by whether it is above or below the citywide average, and notes the range and citywide average beneath each column.
 
-![Figure F](report_images/F_bertin_matrix.png)
+![Figure F](report_figures/F_bertin_matrix.png)
 
 All ten highest-BLL areas have below-average COI. Nine of the ten lowest-BLL areas are above average. Lead sources are less consistent across the two groups. The highest-BLL areas tend to have above-average clinic access, which matches Figure A. Only 20 areas are shown. Four of the ten lowest-BLL areas have a 0% rate, which more likely reflects limited screening. Pre-1980 housing and lead-or-suspected pipe share move together (*r* = 0.94), so those columns are nearly identical.
 
@@ -255,7 +255,7 @@ All ten highest-BLL areas have below-average COI. Nine of the ten lowest-BLL are
 
 Figure G is a four-class choropleth. Each community area is colored by whether its COI and lead-or-suspected pipe share are above or below the city medians, COI 26.9 and pipe share 86.05%. The legend is a 2×2 matrix of the class combinations, with counts and concern labels. An earlier version listed the combinations in a standard legend.
 
-![Figure G](report_images/G_opportunity_pipes_two_by_two.png)
+![Figure G](report_figures/G_opportunity_pipes_two_by_two.png)
 
 The 26 high-concern areas, low COI and high pipe share, cluster on the south and west sides, plus a smaller northwest group. They hold 33.5% of the city population and 49.7% of children with high BLLs. All low-COI areas together hold 47.3% of the population and 75.4% of high-BLL children. COI splits the geographic groups more clearly than pipe share does. The categories depend on medians, so communities with similar conditions can fall into different groups. "Concern" here refers to neighborhood conditions, not to the outcome itself. The map shows community-level patterns and helps identify areas for further investigation.
 
